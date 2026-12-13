@@ -890,3 +890,103 @@
     grid-template-columns: 1fr;
   }
 }
+/* Diploma Examinations Page */
+.diploma-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.diploma-toolbar h2 {
+  color: #166534;
+  margin: 0;
+}
+
+.diploma-filters {
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  gap: 20px;
+  margin-bottom: 24px;
+}
+
+.diploma-filters select,
+.diploma-filters input {
+  width: 100%;
+}
+
+.diploma-table {
+  overflow-x: auto;
+}
+
+.diploma-table table {
+  min-width: 750px;
+}
+
+.diploma-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.exam-view-btn,
+.exam-edit-btn,
+.exam-delete-btn {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  color: white;
+  border: none;
+  border-radius: 6px;
+  padding: 10px 12px;
+  cursor: pointer;
+  transition: opacity 0.2s;
+}
+
+.exam-view-btn {
+  background: #2563eb;
+}
+
+.exam-edit-btn {
+  background: #d97706;
+}
+
+.exam-delete-btn {
+  background: #dc2626;
+}
+
+.exam-view-btn:hover,
+.exam-edit-btn:hover,
+.exam-delete-btn:hover {
+  opacity: 0.8;
+}
+
+.exam-active {
+  display: inline-block;
+  background: #dcfce7;
+  color: #166534;
+  padding: 5px 12px;
+  border-radius: 20px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.exam-inactive {
+  display: inline-block;
+  background: #fee2e2;
+  color: #b91c1c;
+  padding: 5px 12px;
+  border-radius: 20px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  .diploma-filters {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist";
+import { getStudentAllocations, columnLabel, seatLabel } from "../utils/studentSeating";
+import { parseCSV, parsePDFLines, pdfTextLines } from "../utils/studentImport";
 import {
   Users,
   UserPlus,
@@ -8,7 +10,10 @@ import {
   Trash2,
   Trash,
   CheckCircle2,
-  UserCheck
+  UserCheck,
+  Search,
+  ArrowLeft,
+  Eye
 } from "lucide-react";
 
 // Set worker source for PDF.js parsing
@@ -16,7 +21,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = `//cdnjs.cloudflare.com/ajax/libs/pdf.j
 
 const STORAGE_KEY = "college-seating-students";
 
-function Students() {
+function Students({ initialPRN = "" }) {
   const [students, setStudents] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
@@ -26,6 +31,10 @@ function Students() {
     }
   });
 
+  const initialIndex = initialPRN ? students.findIndex((student) => String(student.prn).trim().toUpperCase() === String(initialPRN).trim().toUpperCase()) : -1;
+  const [view, setView] = useState(initialIndex >= 0 ? "detail" : "directory");
+  const [selectedIndex, setSelectedIndex] = useState(initialIndex >= 0 ? initialIndex : null);
+  const [search, setSearch] = useState("");
   const [prn, setPrn] = useState("");
   const [name, setName] = useState("");
   const [department, setDepartment] = useState("");
@@ -48,6 +57,15 @@ function Students() {
       year,
     };
 
+    if (!newStudent.prn || !newStudent.name) {
+      alert("Enter a valid PRN and student name.");
+      return;
+    }
+    if (students.some((student, index) => index !== editIndex &&
+      String(student.prn).trim().toUpperCase() === newStudent.prn.toUpperCase())) {
+      alert("A student with this PRN already exists.");
+      return;
+    }
     if (editIndex !== null) {
       const updatedStudents = [...students];
       updatedStudents[editIndex] = newStudent;
@@ -58,6 +76,8 @@ function Students() {
     }
 
     resetForm();
+    setView("directory");
+    setSelectedIndex(null);
   };
 
   const startEdit = (index) => {
@@ -67,12 +87,15 @@ function Students() {
     setDepartment(studentToEdit.department);
     setYear(studentToEdit.year);
     setEditIndex(index);
+    setView("add");
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const cancelEdit = () => {
     setEditIndex(null);
     resetForm();
+    setView("directory");
+    setSelectedIndex(null);
   };
 
   const resetForm = () => {
@@ -86,6 +109,8 @@ function Students() {
     if (window.confirm("Are you sure you want to delete this student?")) {
       const updated = students.filter((_, i) => i !== index);
       setStudents(updated);
+      setSelectedIndex(null);
+      setView("directory");
       if (editIndex === index) {
         cancelEdit();
       }
@@ -95,129 +120,189 @@ function Students() {
   const clearAllStudents = () => {
     if (window.confirm("Are you sure you want to delete all student records?")) {
       setStudents([]);
+      setSelectedIndex(null);
+      setView("directory");
     }
   };
 
-  // Handle PDF Upload and Parse
+  // Read department and year from the uploaded roster automatically.
   const handleFileUpload = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
-
-    if (file.type === "application/pdf") {
-      setUploadStatus("Parsing PDF file...");
-      try {
-        const fileArrayBuffer = await file.arrayBuffer();
-        const pdf = await pdfjsLib.getDocument({ data: fileArrayBuffer }).promise;
-        let fullText = "";
-
-        for (let i = 1; i <= pdf.numPages; i++) {
-          const page = await pdf.getPage(i);
-          const textContent = await page.getTextContent();
-          const pageText = textContent.items.map((item) => item.str).join(" ");
-          fullText += pageText + "\n";
-        }
-
-        parseAndAddStudentsFromText(fullText);
-      } catch (err) {
-        console.error(err);
-        setUploadStatus("Failed to parse PDF. Please check file format.");
+    e.target.value = "";
+    setUploadStatus("Reading student roster...");
+    try {
+      let result;
+      if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) {
+        const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+        const lines = [];
+        try {
+          for (let i = 1; i <= pdf.numPages; i++) {
+            const page = await pdf.getPage(i);
+            const content = await page.getTextContent();
+            lines.push(...pdfTextLines(content.items));
+          }
+        } finally { await pdf.destroy(); }
+        result = parsePDFLines(lines);
+      } else {
+        result = parseCSV(await file.text());
       }
-    } else {
-      // CSV or plain text parsing
-      setUploadStatus("Parsing text/CSV file...");
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        parseAndAddStudentsFromText(event.target.result);
-      };
-      reader.readAsText(file);
+
+      if (!result.records.length) {
+        setUploadStatus(result.missingHeaders
+          ? "No records imported. CSV must include PRN, Name, Department and Year (or Semester) columns."
+          : "No records imported. Please use a text-readable roster containing PRN, name, department and year or semester.");
+        return;
+      }
+
+      const known = new Set(students.map((student) => String(student.prn).trim().toUpperCase()));
+      const unique = result.records.filter((student) => {
+        const key = String(student.prn).trim().toUpperCase();
+        if (known.has(key)) return false;
+        known.add(key);
+        return true;
+      });
+
+      setStudents((prev) => {
+        const existing = new Set(prev.map((student) => String(student.prn).trim().toUpperCase()));
+        return [...prev, ...unique.filter((student) => !existing.has(student.prn.trim().toUpperCase()))];
+      });
+      setUploadStatus("Successfully imported " + unique.length + " students. Skipped " +
+        (result.records.length - unique.length) + " duplicate PRNs and " + result.skipped +
+        " incomplete records. Review the imported student details.");
+    } catch (error) {
+      console.error(error);
+      setUploadStatus("Failed to read the file. Check whether it is a readable PDF or CSV.");
     }
   };
 
-  // Flexible parser for student details from extracted text
-  const parseAndAddStudentsFromText = (text) => {
-    const lines = text.split("\n");
-    const extractedList = [];
+  const filteredStudents = students.map((student, index) => ({ student, index }))
+    .filter(({ student }) => [student.name, student.prn, student.department, student.year]
+      .some((value) => String(value ?? "").toLowerCase().includes(search.trim().toLowerCase())));
+  const selectedStudent = selectedIndex !== null ? students[selectedIndex] : null;
+  const studentAllocations = selectedStudent ? getStudentAllocations(selectedStudent.prn) : [];
 
-    const prnRegex = /([A-Z0-9]{6,12})/i;
+  const openAdd = () => {
+    resetForm();
+    setEditIndex(null);
+    setSelectedIndex(null);
+    setView("add");
+  };
 
-    lines.forEach((line) => {
-      const match = line.match(prnRegex);
-      if (match) {
-        const foundPrn = match[0];
-        let extractedName = line.replace(foundPrn, "").replace(/[^a-zA-Z\s]/g, "").trim();
+  const openImport = () => {
+    resetForm();
+    setEditIndex(null);
+    setUploadStatus("");
+    setView("import");
+  };
 
-        if (extractedName.length > 2) {
-          extractedList.push({
-            prn: foundPrn,
-            name: extractedName,
-            department: department || "Computer Engineering",
-            year: year || "3rd Year",
-          });
-        }
-      }
-    });
-
-    if (extractedList.length > 0) {
-      setStudents((prev) => [...prev, ...extractedList]);
-      setUploadStatus(`Successfully imported ${extractedList.length} students!`);
-    } else {
-      setUploadStatus("No valid student records found in the uploaded file.");
-    }
+  const backToDirectory = () => {
+    cancelEdit();
   };
 
   return (
     <div>
       <div className="page-header-block">
         <h1 className="page-header-title">Student Records Management</h1>
-        <p className="page-header-subtitle">Enroll individual students or bulk upload class rolls via PDF / CSV documents</p>
+        <p className="page-header-subtitle">Manage enrolled students and import class rolls</p>
         <div className="title-accent-bar" />
       </div>
 
-      <div className="student-summary" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "24px" }}>
-        <div>
-          <span>Enrolled Students Count: <strong>{students.length}</strong></span>
+      {view !== "directory" && (
+        <button className="back-btn" onClick={backToDirectory} style={{ marginBottom: 16 }}>
+          <ArrowLeft size={16} /> Back to Student Directory
+        </button>
+      )}
+
+      {view === "directory" && (
+        <div className="form-card" style={{ maxWidth: "100%", width: "100%", boxSizing: "border-box" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, marginBottom: 20 }}>
+            <div>
+              <div className="form-card-header" style={{ marginBottom: 8 }}>
+                <Users size={22} color="#166534" /><h2>Student Directory</h2>
+              </div>
+              <p style={{ margin: 0 }}>Enrolled Students Count: <strong>{students.length}</strong></p>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <button className="save-btn" onClick={openAdd}><UserPlus size={18} /> ADD STUDENT</button>
+              <button className="clear-btn" onClick={openImport}><FileUp size={18} /> CHOOSE</button>
+              {students.length > 0 && <button className="delete-btn" onClick={clearAllStudents}><Trash size={15} /> Clear All Records</button>}
+            </div>
+          </div>
+          <label htmlFor="student-search">Search Students</label>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16 }}>
+            <Search size={20} color="#166534" style={{ flexShrink: 0 }} />
+            <input id="student-search" type="text" value={search} onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search by name, PRN, department or year" style={{ flex: 1, minWidth: 0, margin: 0 }} />
+            {search && <button className="clear-btn" onClick={() => setSearch("")}>CLEAR</button>}
+          </div>
+          <p style={{ fontSize: 13, color: "#64748b" }}>Showing {filteredStudents.length} of {students.length} students</p>
+          <div className="table-container" style={{ overflowX: "auto" }}>
+            <table className="enterprise-table" style={{ minWidth: 650 }}>
+              <thead><tr><th>Student Name</th><th>PRN Number</th><th>Department & Year</th><th>Actions</th></tr></thead>
+              <tbody>
+                {filteredStudents.map(({ student, index }) => (
+                  <tr key={index}>
+                    <td><strong>{student.name}</strong></td><td><code>{student.prn}</code></td>
+                    <td>{student.department} • {student.year}</td>
+                    <td>
+                      <div className="student-actions" style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                        <button className="save-btn" onClick={() => { setSelectedIndex(index); setView("detail"); }}><Eye size={14} /> OPEN</button>
+                        <button className="edit-btn" onClick={() => startEdit(index)}><Edit3 size={14} /> EDIT</button>
+                        <button className="delete-btn" onClick={() => deleteStudent(index)}><Trash2 size={14} /> DELETE</button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+                {filteredStudents.length === 0 && <tr><td colSpan={4} style={{ textAlign: "center", padding: 24 }}>{students.length === 0 ? "No students added yet. Click ADD STUDENT or CHOOSE." : "No matching students found."}</td></tr>}
+              </tbody>
+            </table>
+          </div>
         </div>
-        {students.length > 0 && (
-          <button className="delete-btn" onClick={clearAllStudents}>
-            <Trash size={15} /> Clear All Records
-          </button>
-        )}
-      </div>
+      )}
+
+      {view === "detail" && selectedStudent && (
+        <div className="form-card">
+          <div className="form-card-header"><UserCheck color="#166534" size={24} /><h2>Student Details</h2></div>
+          <table className="enterprise-table"><tbody>
+            <tr><th>Student Name</th><td>{selectedStudent.name}</td></tr>
+            <tr><th>PRN (Register Number)</th><td>{selectedStudent.prn}</td></tr>
+            <tr><th>Department</th><td>{selectedStudent.department}</td></tr>
+            <tr><th>Class / Year</th><td>{selectedStudent.year}</td></tr>
+          </tbody></table>
+          <h3 style={{ marginTop: 24, color: "#166534" }}>Published Examination Seating</h3>
+          {studentAllocations.length === 0 ? <p>No published seating allocation.</p> : (
+            <div className="table-container" style={{ overflowX: "auto" }}>
+              <table className="enterprise-table"><thead><tr><th>Examination / Subject</th><th>Room</th><th>Bench</th><th>Seat</th></tr></thead>
+                <tbody>{studentAllocations.map((allocation) => <tr key={allocation.key}>
+                  <td>{allocation.exam.name} / {allocation.exam.subject} · {allocation.exam.date}</td>
+                  <td>{allocation.room}</td><td>{columnLabel(allocation.bench - 1)}{allocation.row}</td>
+                  <td>{allocation.roomMap?.rows?.[allocation.row - 1] ? seatLabel(allocation.row - 1, allocation.roomMap.rows[allocation.row - 1], allocation.bench - 1, allocation.seat - 1) : allocation.seat}</td>
+                </tr>)}</tbody>
+              </table>
+            </div>
+          )}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 24 }}>
+            <button className="edit-btn" onClick={() => startEdit(selectedIndex)}><Edit3 size={16} /> EDIT STUDENT</button>
+            <button className="delete-btn" onClick={() => deleteStudent(selectedIndex)}><Trash2 size={16} /> DELETE STUDENT</button>
+          </div>
+        </div>
+      )}
 
       {/* Bulk PDF / Document Upload Card */}
+      {view === "import" && (
       <div className="form-card drag-drop-card" style={{ marginBottom: "28px" }}>
         <div className="upload-icon-box">
           <FileUp size={28} />
         </div>
-        <h2>Bulk Import Student Roll (PDF / CSV File)</h2>
+        <h2>Choose Student Roll (PDF / CSV File)</h2>
         <p style={{ fontSize: "14px", color: "#6B7280", marginBottom: "18px" }}>
-          Select default Department and Class below, then choose or drag your student roster file.
+          Choose your student roster. Department and year are detected automatically from the file.
         </p>
 
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px", marginBottom: "18px", textAlign: "left" }}>
-          <div>
-            <label>Default Department for Import</label>
-            <select value={department} onChange={(e) => setDepartment(e.target.value)}>
-              <option value="">Select Department</option>
-              <option>Computer Engineering</option>
-              <option>Electronics Engineering</option>
-              <option>Electrical Engineering</option>
-              <option>Mechanical Engineering</option>
-              <option>Civil Engineering</option>
-              <option>Instrumentation Engineering</option>
-            </select>
-          </div>
-
-          <div>
-            <label>Default Class / Year for Import</label>
-            <select value={year} onChange={(e) => setYear(e.target.value)}>
-              <option value="">Select Class / Year</option>
-              <option>1st Year</option>
-              <option>2nd Year</option>
-              <option>3rd Year</option>
-            </select>
-          </div>
-        </div>
+        <p style={{ fontSize: 13, color: "#166534", marginBottom: 18 }}>
+          The file must contain the students' PRNs, names, department and year or semester.
+        </p>
 
         <input
           type="file"
@@ -235,9 +320,12 @@ function Students() {
             {uploadStatus}
           </p>
         )}
+        <button className="clear-btn" style={{ marginTop: 16 }} onClick={backToDirectory}>BACK TO STUDENTS</button>
       </div>
+      )}
 
       {/* Manual Entry Form */}
+      {view === "add" && (
       <div className="form-card">
         <div className="form-card-header">
           <UserPlus size={22} color="#166534" />
@@ -287,56 +375,12 @@ function Students() {
               <CheckCircle2 size={18} />
               {editIndex !== null ? "UPDATE STUDENT" : "ADD STUDENT"}
             </button>
-            {editIndex !== null && (
-              <button type="button" className="clear-btn" onClick={cancelEdit}>
-                CANCEL
-              </button>
-            )}
+            <button type="button" className="clear-btn" onClick={cancelEdit}>CANCEL</button>
           </div>
         </form>
       </div>
-
-      {/* Student List */}
-      {students.length > 0 && (
-        <div className="form-card" style={{ marginTop: "32px" }}>
-          <div className="form-card-header">
-            <UserCheck size={22} color="#166534" />
-            <h2>Student Directory ({students.length})</h2>
-          </div>
-
-          <div className="table-container">
-            <table className="enterprise-table">
-              <thead>
-                <tr>
-                  <th>Student Name</th>
-                  <th>PRN Number</th>
-                  <th>Department & Year</th>
-                  <th style={{ textAlign: "right" }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {students.map((student, index) => (
-                  <tr key={index}>
-                    <td><strong>{student.name}</strong></td>
-                    <td><code>{student.prn}</code></td>
-                    <td>{student.department} • {student.year}</td>
-                    <td style={{ textAlign: "right" }}>
-                      <div className="student-actions" style={{ justifyContent: "flex-end" }}>
-                        <button className="edit-btn" onClick={() => startEdit(index)}>
-                          <Edit3 size={14} /> EDIT
-                        </button>
-                        <button className="delete-btn" onClick={() => deleteStudent(index)}>
-                          <Trash2 size={14} /> DELETE
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
       )}
+
     </div>
   );
 }
